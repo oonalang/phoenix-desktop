@@ -1,10 +1,28 @@
 import fs from "node:fs";
 import path from "node:path";
 
+const modes = {
+    modern: {
+        productName: "Phoenix Code Fork",
+        identifier: "dev.oonalang.phoenix",
+        webviewInstallMode: {type: "downloadBootstrapper"}
+    },
+    legacy: {
+        productName: "Phoenix Code Fork Legacy",
+        identifier: "dev.oonalang.phoenix.legacy",
+        webviewInstallMode: {type: "embedBootstrapper"}
+    },
+    superlegacy: {
+        productName: "Phoenix Code Fork Super Legacy",
+        identifier: "dev.oonalang.phoenix.superlegacy",
+        webviewInstallMode: {type: "embedBootstrapper"}
+    }
+};
 const mode = process.argv[2] || "modern";
-if (mode !== "modern" && mode !== "legacy") {
-    throw new Error("Expected modern or legacy build mode.");
+if (!Object.hasOwn(modes, mode)) {
+    throw new Error("Expected modern, legacy, or superlegacy build mode.");
 }
+const selected = modes[mode];
 if (process.platform !== "win32") {
     throw new Error("Windows desktop packaging requires a Windows build runner.");
 }
@@ -20,15 +38,13 @@ if (!fs.existsSync(dist)) {
 
 const config = JSON.parse(fs.readFileSync(source, "utf8"));
 config.build.distDir = "../phoenix/dist/";
-config.package.productName = mode === "legacy" ? "Phoenix Code Fork Legacy" : "Phoenix Code Fork";
-config.tauri.bundle.identifier = mode === "legacy" ? "dev.oonalang.phoenix.legacy" : "dev.oonalang.phoenix";
+config.package.productName = selected.productName;
+config.tauri.bundle.identifier = selected.identifier;
 config.tauri.bundle.active = true;
 config.tauri.bundle.targets = ["nsis"];
 config.tauri.updater.active = false;
 config.tauri.updater.endpoints = [];
-config.tauri.bundle.windows.webviewInstallMode = mode === "legacy"
-    ? {type: "embedBootstrapper"}
-    : {type: "downloadBootstrapper"};
+config.tauri.bundle.windows.webviewInstallMode = selected.webviewInstallMode;
 config.tauri.bundle.windows.certificateThumbprint = null;
 config.tauri.bundle.windows.timestampUrl = null;
 config.tauri.bundle.windows.digestAlgorithm = "sha256";

@@ -5,15 +5,18 @@ import {spawnSync} from "node:child_process";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const variant = process.argv[2];
-if (!["modern", "legacy"].includes(variant)) {
-    throw new Error("Expected portable variant: modern or legacy.");
+const productNames = {
+    modern: "Phoenix Code Fork",
+    legacy: "Phoenix Code Fork Legacy",
+    superlegacy: "Phoenix Code Fork Super Legacy"
+};
+if (!Object.hasOwn(productNames, variant)) {
+    throw new Error("Expected portable variant: modern, legacy, or superlegacy.");
 }
 
 const releaseDir = path.join(root, "src-tauri", "target", "release");
 const tauriDir = path.join(root, "src-tauri");
-const executableNames = variant === "legacy"
-    ? ["Phoenix Code Fork Legacy.exe", "phoenix-code-ide.exe"]
-    : ["Phoenix Code Fork.exe", "phoenix-code-ide.exe"];
+const executableNames = [productNames[variant] + ".exe", "phoenix-code-ide.exe"];
 const appBinary = executableNames.map(name => path.join(releaseDir, name))
     .find(candidate => fs.existsSync(candidate));
 if (!appBinary) {
@@ -71,15 +74,39 @@ for (const item of fs.readdirSync(releaseDir, {withFileTypes: true})) {
 
 let fixedRuntimeIncluded = false;
 const runtimeSource = path.join(tauriDir, "WebView2Runtime109");
-if (variant === "legacy" && fs.existsSync(path.join(runtimeSource, "msedgewebview2.exe"))) {
+if (variant !== "modern" && fs.existsSync(path.join(runtimeSource, "msedgewebview2.exe"))) {
     copyTree(runtimeSource, path.join(destination, "WebView2Runtime109"));
     fixedRuntimeIncluded = true;
 }
+
+const osChecks = variant === "superlegacy"
+    ? [
+        'if "%PHOENIX_OS:~0,3%"=="6.2" echo WARNING: Windows 8.0 (NT 6.2) is untested and may fail to start. See README-PORTABLE.txt.',
+        'if "%PHOENIX_OS:~0,3%"=="6.3" echo WARNING: Windows 8.1 (NT 6.3) is untested. See README-PORTABLE.txt.'
+    ]
+    : [
+        'if "%PHOENIX_OS:~0,3%"=="6.2" (',
+        "    echo.",
+        "    echo Phoenix Code requires Windows 10 or Windows 11.",
+        "    echo This computer reports Windows 8.0 ^(NT 6.2^). No WebView2 runtime is",
+        "    echo supported there, so the editor cannot start. The launcher stops instead",
+        "    echo of showing the startup crash dialog.",
+        "    echo Use the Super Legacy build if you want to try it anyway.",
+        "    echo See README-PORTABLE.txt for details.",
+        "    echo.",
+        "    pause",
+        "    exit /b 1",
+        ")",
+        'if "%PHOENIX_OS:~0,3%"=="6.3" echo WARNING: Windows 8.1 support is EXPERIMENTAL and untested.'
+    ];
 
 const launch = [
     "@echo off",
     "setlocal",
     'set "PHOENIX_PORTABLE_ROOT=%~dp0"',
+    'set "PHOENIX_OS="',
+    "for /f \"tokens=4 delims=[] \" %%a in ('ver') do set \"PHOENIX_OS=%%a\"",
+    ...osChecks,
     'if not exist "%PHOENIX_PORTABLE_ROOT%Data\\WebView2" mkdir "%PHOENIX_PORTABLE_ROOT%Data\\WebView2"',
     'set "WEBVIEW2_USER_DATA_FOLDER=%PHOENIX_PORTABLE_ROOT%Data\\WebView2"',
     'if exist "%PHOENIX_PORTABLE_ROOT%WebView2Runtime109\\msedgewebview2.exe" set "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER=%PHOENIX_PORTABLE_ROOT%WebView2Runtime109"',
@@ -88,6 +115,31 @@ const launch = [
     ""
 ].join("\r\n");
 fs.writeFileSync(path.join(destination, "Run Phoenix Portable.cmd"), launch);
+
+const runtimeLines = fixedRuntimeIncluded
+    ? "An optional WebView2Runtime109 folder is included. The launcher selects it."
+    : "No WebView2Runtime109 folder is bundled. Place the extracted x64 WebView2 109 fixed runtime in WebView2Runtime109 beside the exe; the launcher selects it.";
+const guidance = {
+    modern: [
+        "Intended for Windows 10 and Windows 11. The launcher detects Windows 8.0 (NT 6.2) and stops before starting the editor.",
+        "Requires a functioning system WebView2 runtime, normally provided on modern Windows.",
+        "If WebView2 is missing, install the supported Microsoft WebView2 runtime."
+    ],
+    legacy: [
+        "Windows 8.1 (NT 6.3) compatibility is EXPERIMENTAL and untested. Windows 8.0 (NT 6.2) is not supported: the launcher detects it and stops before starting the editor.",
+        "Requires a compatible WebView2 runtime (version 109 is the last version for Windows 8.1).",
+        runtimeLines
+    ],
+    superlegacy: [
+        "SUPER LEGACY build for Windows 8.0 (NT 6.2) as well as Windows 8.1 (NT 6.3). Best effort only: it is untested and may not start.",
+        "Requires WebView2 Runtime 109, the last release for Windows 8.x. Version 109 also remained supported on Windows Server 2012, which shares the NT 6.2 kernel with Windows 8.0.",
+        runtimeLines,
+        "The bundled Node backend is Node.js 24, which does not support Windows 8.x, so the terminal and other backend features may fail even if the editor window opens."
+    ]
+};
+const tail = variant === "superlegacy"
+    ? "The native Rust/Tauri shell, Node sidecar, and terminal are unverified on Windows 8.0 and Windows 8.1."
+    : "The native Rust/Tauri shell, Node sidecar, and terminal remain unverified on Windows 8.1.";
 
 const readme = [
     "PHOENIX CODE FORK - PORTABLE " + variant.toUpperCase(),
@@ -99,20 +151,10 @@ const readme = [
     "The launcher stores WebView2 browser data under Data/WebView2 beside the exe.",
     "Editor preferences and other application data may still use your Windows user profile.",
     "",
-    variant === "legacy"
-        ? "Windows 8 / 8.1 compatibility is EXPERIMENTAL and untested."
-        : "Intended for Windows 10 and Windows 11.",
-    variant === "legacy"
-        ? "Requires a compatible WebView2 runtime (version 109 is the last version for Windows 8/8.1)."
-        : "Requires a functioning system WebView2 runtime, normally provided on modern Windows.",
-    variant === "legacy"
-        ? (fixedRuntimeIncluded
-            ? "An optional WebView2Runtime109 folder is included. The launcher selects it."
-            : "No WebView2Runtime109 folder is bundled. Install WebView2 109 separately, or place its official extracted x64 fixed runtime in WebView2Runtime109 beside the exe.")
-        : "If WebView2 is missing, install the supported Microsoft WebView2 runtime.",
+    ...guidance[variant],
     "",
     "Legacy operating systems and WebView2 109 no longer receive security updates.",
-    "The native Rust/Tauri shell, Node sidecar, and terminal remain unverified on Windows 8/8.1.",
+    tail,
     "Do not run the application exe by itself without the accompanying folders.",
     "AI inline completion stays off until enabled and configured by the user.",
     ""

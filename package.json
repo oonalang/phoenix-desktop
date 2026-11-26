@@ -35,7 +35,9 @@
         "build:windows": "node src-build/prepareWindowsBuild.js modern && tauri build --config src-tauri/tauri-custom.conf.json",
         "build:windows:legacy": "node src-build/prepareWindowsBuild.js legacy && tauri build --config src-tauri/tauri-custom.conf.json",
         "package:windows:portable": "node src-build/packagePortableWindows.js modern",
-        "package:windows:portable:legacy": "node src-build/packagePortableWindows.js legacy"
+        "package:windows:portable:legacy": "node src-build/packagePortableWindows.js legacy",
+    "build:windows:superlegacy": "node src-build/prepareWindowsBuild.js superlegacy && tauri build --config src-tauri/tauri-custom.conf.json",
+    "package:windows:portable:superlegacy": "node src-build/packagePortableWindows.js superlegacy"
     },
     "devDependencies": {
         "@tauri-apps/cli": "1.6.3",

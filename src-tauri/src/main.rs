@@ -3,6 +3,7 @@ all(not(debug_assertions), target_os = "windows"),
 windows_subsystem = "windows"
 )]
 use std::env;
+use std::io::Write;
 use std::panic;
 
 use tauri::{Manager};
@@ -788,30 +789,109 @@ fn get_credential(window: tauri::Window, scope_name: String, trust_state: State<
     Ok(Some(hex::encode(encrypted_data)))
 }
 
+/// Extracts the message from a panic payload. Panics raised by `Result::unwrap`/`expect`,
+/// `assert!` or formatted `panic!` calls carry a `String` payload, so reading only `&str`
+/// hides the real error behind a generic message.
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_string()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "Unknown panic (the error value is not text)".to_string()
+    }
+}
+
+/// Returns the path of the crash log. Windows release builds have no console, so a file is
+/// the only place a startup failure can be read from.
+fn crash_log_path() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(local_app_data) = env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(local_app_data).join("phoenix-code-crash.log");
+        }
+    }
+    env::temp_dir().join("phoenix-code-crash.log")
+}
+
+/// Appends a crash report to the crash log, returning the path only if the write succeeded.
+/// This must never panic, as it runs inside the panic hook.
+fn write_crash_log(message: &str, location: &str) -> Option<PathBuf> {
+    let path = crash_log_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let exe = env::current_exe()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
+    let report = format!(
+        "[{}] Phoenix Code {} crashed\n  OS: {} ({})\n  Exe: {}\n  Location: {}\n  Error: {}\n\n",
+        chrono::Utc::now().to_rfc3339(),
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        exe,
+        location,
+        message
+    );
+
+    match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        Ok(mut file) => match file.write_all(report.as_bytes()) {
+            Ok(()) => Some(path),
+            Err(error) => {
+                eprintln!("Failed to write crash log to {}: {}", path.display(), error);
+                None
+            }
+        },
+        Err(error) => {
+            eprintln!("Failed to open crash log at {}: {}", path.display(), error);
+            None
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
 
     panic::set_hook(Box::new(|panic_info| {
-        let panic_message = panic_info.payload().downcast_ref::<&str>().unwrap_or(&"No specific error message available");
-        eprintln!("Application panicked: {:?}", panic_message);
+        let panic_message = panic_payload_message(panic_info.payload());
+        let location = match panic_info.location() {
+            Some(location) => format!(
+                "{}:{}:{}",
+                location.file(),
+                location.line(),
+                location.column()
+            ),
+            None => "unknown location".to_string(),
+        };
+        eprintln!("Application panicked at {}: {}", location, panic_message);
 
-        // Construct the error message with the panic message included
+        let log_path = write_crash_log(&panic_message, &location);
+        let log_note = match &log_path {
+            Some(path) => format!("\n\nCrash details were saved to:\n{}", path.display()),
+            None => String::new(),
+        };
+
+        // Construct the error message with the panic message and its location included
         let error_message = format!(
-            "The app crashed unexpectedly with error: \n\n'{}'\n\nOpening support page. Would you like to send an anonymised error report to help us fix the problem?",
-            panic_message
+            "The app crashed unexpectedly with error: \n\n'{}'\n\nat {}{}\n\nOpening support page. Would you like to send an anonymised error report to help us fix the problem?",
+            panic_message, location, log_note
         );
 
         let should_log_to_bugsnag;
         #[cfg(target_os = "linux")]
         {
-            let choice = dialog::Question::new(&error_message)
+            match dialog::Question::new(&error_message)
                 .title("Oops! Phoenix Code Crashed :(")
                 .show()
-                .expect("Could not display dialog box");
-            if choice == dialog::Choice::Yes {
-                should_log_to_bugsnag = true;
-            } else {
-                should_log_to_bugsnag = false;
+            {
+                Ok(dialog::Choice::Yes) => should_log_to_bugsnag = true,
+                Ok(_) => should_log_to_bugsnag = false,
+                Err(error) => {
+                    eprintln!("Could not display dialog box: {}", error);
+                    should_log_to_bugsnag = false;
+                }
             }
         }
 
@@ -822,7 +902,7 @@ fn main() {
                 .set_title("Oops! Phoenix Code Crashed :(")
                 .set_text(&error_message)
                 .show_confirm()
-                .unwrap();
+                .unwrap_or(false);
         }
 
         // take user to support page. maybe we will have some notifications pinned there if its a large scale outage
@@ -834,12 +914,7 @@ fn main() {
         }
         let args: Vec<String> = env::args().collect();
         if should_log_to_bugsnag && !args.contains(&"--runVerify".to_string()) {
-            let message = if let Some(s) = panic_info.payload().downcast_ref::<&str>() {
-                s.to_string()
-            } else {
-                "Unknown panic message".to_string()
-            };
-            bugsnag::handle(&message);
+            bugsnag::handle(&panic_message);
         }
     }));
 

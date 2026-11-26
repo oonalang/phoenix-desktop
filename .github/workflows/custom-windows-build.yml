@@ -19,6 +19,7 @@ on:
           - both
           - modern
           - legacy
+          - superlegacy
 
 permissions:
   contents: read
@@ -30,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(inputs.target == 'modern' && '["modern"]' || inputs.target == 'legacy' && '["legacy"]' || '["modern","legacy"]') }}
+        target: ${{ fromJSON(inputs.target == 'modern' && '["modern"]' || inputs.target == 'legacy' && '["legacy"]' || inputs.target == 'superlegacy' && '["superlegacy"]' || '["modern","legacy","superlegacy"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Node.js
